@@ -59,8 +59,10 @@ export function sendMessage({ from, to, act = 'inform', body, taskId = null, hop
   emit('message_delivered', { message: msg, toName: recipient.name });
   // Token saver: a plain "ack" is delivered but does not wake the recipient —
   // they'll see it batched with their next real message. Everything else
-  // schedules a turn.
-  if (act !== 'ack') {
+  // schedules a turn. External agents (real outside sessions represented on
+  // the floor) are NEVER scheduled — their mail is held; they read the room
+  // through their own session's bridge/channel instead.
+  if (act !== 'ack' && !recipient.external) {
     dirty.add(to);
     queueMicrotask(pump);
   }
@@ -71,11 +73,23 @@ export function userMessages(sinceTs = 0) {
   return userInbox.filter((m) => m.ts > sinceTs);
 }
 
+// Global pause switch: mail keeps accumulating in inboxes, but no new turns
+// start until resumed (a cost brake for the dashboard's Controls page).
+let paused = false;
+export function setPaused(v) {
+  if (paused === !!v) return paused;
+  paused = !!v;
+  emit(paused ? 'scheduler_paused' : 'scheduler_resumed', {});
+  if (!paused) queueMicrotask(pump);
+  return paused;
+}
+export function isPaused() { return paused; }
+
 // The scheduler: run turns for agents with mail, respecting caps.
 const budgetWarned = new Set();
 
 export async function pump() {
-  if (!runTurn) return;
+  if (!runTurn || paused) return;
   for (const agentId of [...dirty]) {
     if (running.size >= MAX_CONCURRENT_TURNS) break;
     if (running.has(agentId)) continue;
